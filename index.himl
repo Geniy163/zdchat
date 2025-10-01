@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>ZD Поддержка — Чат</title>
+<style>
+  *{box-sizing:border-box}
+  :root{--bg:#f0f4ff;--card:#fff;--accent:#007bff}
+  body{
+    font-family:"Segoe UI", Arial, sans-serif;
+    background:var(--bg);
+    margin:0;
+    padding:16px;
+    min-height:100vh; /* НЕ жесткий 100vh внутри iframe */
+    overflow:auto;    /* убрал hidden — чтобы не обрезалось */
+  }
+
+  .container{
+    display:flex;
+    flex-direction:row;
+    gap:0;
+    width:95%;
+    max-width:1100px;
+    margin:0 auto;
+    background:var(--card);
+    border-radius:14px;
+    box-shadow:0 6px 20px rgba(0,0,0,0.08);
+    /* используем min-height, не фиксированный vh */
+    min-height:480px;
+    height:auto;
+    overflow:visible;
+  }
+
+  /* Левая панель */
+  .player-list{
+    flex:0 0 34%;
+    min-width:220px;
+    border-right:1px solid #e6eefc;
+    background:#f8faff;
+    padding:12px;
+    overflow:auto;
+  }
+
+  .player{ padding:12px; border-bottom:1px solid #e1e7ff; cursor:pointer; border-radius:8px; margin-bottom:8px }
+  .player:hover, .player.selected{ background:#dce6ff }
+
+  /* Правая панель */
+  .chat-window{
+    flex:1 1 66%;
+    display:flex;
+    flex-direction:column;
+    padding:14px;
+    min-height:300px;
+  }
+
+  .chat-messages{ flex:1; overflow:auto; padding-right:6px; }
+
+  .message{ margin:8px 0; padding:10px; border-radius:12px; max-width:80%; word-wrap:break-word; }
+  .message.player{ background:#e8f3ff; align-self:flex-start; color:#003366 }
+  .message.reply{ background:var(--accent); color:#fff; align-self:flex-end }
+
+  .chat-input{ margin-top:10px; display:flex; flex-direction:column; }
+  .chat-input textarea{ resize:vertical; padding:10px; border-radius:10px; border:1px solid #ccc; font-size:0.95rem }
+  .chat-input input{ margin-top:8px; padding:10px; border-radius:10px; border:1px solid #ccc }
+  .chat-input button{ margin-top:10px; padding:11px; border-radius:10px; border:none; background:linear-gradient(135deg,var(--accent),#0056b3); color:#fff; font-weight:700; cursor:pointer }
+
+  #status{ margin-top:8px; font-weight:600; font-size:0.95rem }
+
+  /* Debug panel */
+  .debug-panel{position:fixed; right:12px; bottom:12px; width:320px; max-height:44vh; background:#111; color:#fff; border-radius:8px; box-shadow:0 8px 30px rgba(0,0,0,.4); overflow:hidden; font-family:monospace; font-size:12px; z-index:9999}
+  .dp-head{display:flex; align-items:center; justify-content:space-between; padding:8px 10px; background:rgba(255,255,255,0.04)}
+  .dp-head button{background:transparent; border:1px solid rgba(255,255,255,0.08); color:#fff; padding:4px 6px; border-radius:6px; cursor:pointer}
+  #debugLog{padding:8px; overflow:auto; height:260px; line-height:1.3}
+  .small{font-size:11px; color:#ddd}
+
+  @media (max-width:760px){
+    .container{ flex-direction:column; min-height:60vh }
+    .player-list{ width:100%; max-height:38vh; border-right:none; border-bottom:1px solid #e6eefc }
+    .chat-window{ width:100%; min-height:36vh; padding:10px }
+    .debug-panel{ left:6%; right:6%; width:auto; }
+  }
+</style>
+</head>
+<body>
+  <div class="container" id="root">
+    <div class="player-list" id="playerList">
+      <div><b>Статус:</b> Инициализация...</div>
+      <div class="small">Если ничего не видно — открой debug-панель (внизу справа).</div>
+    </div>
+
+    <div class="chat-window">
+      <div class="chat-messages" id="chatMessages">Выберите игрока слева...</div>
+
+      <div class="chat-input">
+        <textarea id="replyText" rows="3" placeholder="Напишите ответ..."></textarea>
+        <input id="password" placeholder="Пароль" type="password">
+        <div style="display:flex;gap:8px">
+          <button id="sendBtn">Отправить</button>
+          <button id="loadSample" style="background:linear-gradient(135deg,#6c757d,#495057)">Тестовые данные</button>
+        </div>
+        <div id="status"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="debug-panel" id="debugPanel" aria-hidden="false">
+    <div class="dp-head">
+      <div>Debug</div>
+      <div style="display:flex;gap:6px">
+        <button id="clearLogs">Очистить</button>
+        <button id="retryBtn">Повтор</button>
+      </div>
+    </div>
+    <div id="debugLog" role="log" aria-live="polite"></div>
+  </div>
+
+<script>
+/* ====== Настройки ====== */
+const firebaseBase = "https://zdfromsupportbot-default-rtdb.firebaseio.com/messages.json";
+const correctPassword = "zd123admin";
+
+/* ====== Вспомогалки ====== */
+const $ = id => document.getElementById(id);
+function debugLog(msg, obj){
+  try {
+    const el = $('debugLog');
+    const line = document.createElement('div');
+    const time = new Date().toLocaleTimeString();
+    line.textContent = time + " — " + msg + (obj !== undefined ? " " + (typeof obj === 'string' ? obj : JSON.stringify(obj)) : "");
+    el.appendChild(line);
+    el.scrollTop = el.scrollHeight;
+  } catch(e){}
+  console.log(msg, obj);
+}
+window.addEventListener('error', e => debugLog('Error: ' + (e.message || e.reason)));
+window.addEventListener('unhandledrejection', e => debugLog('UnhandledRejection: ' + (e.reason ? (e.reason.message || JSON.stringify(e.reason)) : e)));
+
+/* ====== State/UI ====== */
+let playersData = {};
+let selectedPlayerId = null;
+function updateStatus(msg, color){ const st = $('status'); st.innerText = msg; st.style.color = color || 'black'; }
+function escapeHtml(s){ if(!s && s !== 0) return ''; return String(s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+
+/* ====== Load players with timeout + no-cache ====== */
+async function loadPlayers(){
+  const list = $('playerList');
+  list.innerHTML = '⏳ Загрузка...';
+  debugLog('loadPlayers: start');
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(()=> controller.abort(), 10000);
+    const resp = await fetch(firebaseBase, { cache: 'no-store', mode: 'cors', signal: controller.signal });
+    clearTimeout(timeoutId);
+    debugLog('fetch finished', { ok: resp.ok, status: resp.status });
+    if (!resp.ok) {
+      list.innerHTML = '❌ Ошибка сервера: ' + resp.status;
+      const text = await resp.text().catch(()=>null);
+      debugLog('server response body', text);
+      return;
+    }
+    const text = await resp.text();
+    debugLog('raw response length', text ? text.length : 0);
+    let data = {};
+    if (text && text.trim() && text.trim() !== 'null') {
+      try { data = JSON.parse(text); } catch(err){ debugLog('JSON parse error', err.message || err); list.innerHTML = '❌ Неверный JSON'; return; }
+    } else data = {};
+    playersData = data || {};
+    const keys = Object.keys(playersData);
+    if (keys.length === 0) { list.innerHTML = 'Нет игроков.'; debugLog('no players found'); return; }
+    list.innerHTML = '';
+    for (const id of keys) {
+      const div = document.createElement('div');
+      div.className = 'player';
+      div.innerHTML = `<b>ID:</b> ${escapeHtml(id)}<br><b>Сообщение:</b> ${escapeHtml(playersData[id]?.chat?.message || "(пусто)")}`;
+      div.addEventListener('click', ()=> selectPlayer(id, div));
+      list.appendChild(div);
+    }
+    debugLog('players rendered: ' + keys.length);
+  } catch(err) {
+    if (err && err.name === 'AbortError') {
+      $('playerList').innerHTML = '❌ Таймаут (fetch прерван)';
+      debugLog('Fetch aborted (timeout)');
+    } else {
+      $('playerList').innerHTML = '❌ Ошибка загрузки!';
+      debugLog('loadPlayers exception', err && err.message ? err.message : err);
+    }
+  }
+}
+
+/* ====== UI: select / render chat ====== */
+function selectPlayer(id, divEl){
+  selectedPlayerId = id;
+  document.querySelectorAll('.player').forEach(p=>p.classList.remove('selected'));
+  if (divEl) divEl.classList.add('selected');
+  renderChat();
+}
+function renderChat(){
+  const chat = $('chatMessages');
+  if (!selectedPlayerId) { chat.innerHTML = 'Выберите игрока слева...'; return; }
+  const data = playersData[selectedPlayerId] || {};
+  let html = '';
+  if (data.chat?.message) html += `<div class="message player">${escapeHtml(data.chat.message)}</div>`;
+  if (data.reply) html += `<div class="message reply">${escapeHtml(data.reply)}</div>`;
+  chat.innerHTML = html || '<i>Сообщений пока нет</i>';
+  chat.scrollTop = chat.scrollHeight;
+}
+
+/* ====== Send reply ====== */
+async function sendReply(){
+  if (!selectedPlayerId) { updateStatus('❌ Выберите игрока!', 'red'); return; }
+  const reply = $('replyText').value.trim();
+  const pass = $('password').value.trim();
+  if (!reply || !pass) { updateStatus('❌ Заполните все поля!', 'red'); return; }
+  if (pass !== correctPassword) { updateStatus('❌ Неверный пароль!', 'red'); return; }
+
+  updateStatus('Отправка...', 'black');
+  debugLog('sendReply start', {id: selectedPlayerId, len: reply.length});
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(()=> controller.abort(), 10000);
+    const url = firebaseBase.replace(/\/messages\.json$/, `/messages/${encodeURIComponent(selectedPlayerId)}/reply.json`);
+    const resp = await fetch(url, {
+      method: 'PUT',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify(reply),
+      cache: 'no-store',
+      signal: controller.signal
+    });
+    clearTimeout(timeoutId);
+    debugLog('reply fetch status', resp.status);
+    if (resp.ok) {
+      updateStatus('✅ Ответ отправлен!', 'green');
+      playersData[selectedPlayerId] = playersData[selectedPlayerId] || {};
+      playersData[selectedPlayerId].reply = reply;
+      renderChat();
+      $('replyText').value = '';
+    } else {
+      updateStatus('❌ Ошибка при отправке: ' + resp.status, 'red');
+      const body = await resp.text().catch(()=>null);
+      debugLog('reply server body', body);
+    }
+  } catch(err) {
+    if (err && err.name === 'AbortError') {
+      updateStatus('❌ Таймаут отправки', 'red');
+      debugLog('sendReply aborted (timeout)');
+    } else {
+      updateStatus('❌ Ошибка сети!', 'red');
+      debugLog('sendReply error', err && err.message ? err.message : err);
+    }
+  }
+}
+
+/* ====== Test data for offline checking ====== */
+function loadSampleData(){
+  playersData = {
+    'user_001': { chat: { message: 'Привет, у меня проблема с оплатой.' } },
+    'user_002': { chat: { message: 'Не приходит код подтверждения.' }, reply: 'Проверьте спам и время на устройстве.' }
+  };
+  $('playerList').innerHTML = '';
+  for (const id of Object.keys(playersData)) {
+    const div = document.createElement('div');
+    div.className = 'player';
+    div.innerHTML = `<b>ID:</b> ${escapeHtml(id)}<br><b>Сообщение:</b> ${escapeHtml(playersData[id].chat?.message || "(пусто)")}`;
+    div.addEventListener('click', ()=> selectPlayer(id, div));
+    $('playerList').appendChild(div);
+  }
+  debugLog('Sample data loaded');
+}
+
+/* ====== Init ====== */
+document.addEventListener('DOMContentLoaded', ()=>{
+  $('clearLogs').addEventListener('click', ()=> $('debugLog').innerHTML = '');
+  $('retryBtn').addEventListener('click', ()=> loadPlayers());
+  $('loadSample').addEventListener('click', loadSampleData);
+  $('sendBtn').addEventListener('click', sendReply);
+  debugLog('DOM ready');
+  loadPlayers();
+});
+</script>
+</body>
+</html>
